@@ -168,15 +168,12 @@ FrameMind/
 ├── client/       # Vue 3 工作台（上传、进度、结果展示、追问）
 ├── server/       # Spring Boot（鉴权、媒体、任务编排、AgentLoop、消费者）
 ├── extension/    # 浏览器扩展，可选入口
-├── docs/alpha-sprint/ # Alpha 冲刺博客、答辩材料与验证说明
 ├── rocketmq/     # Broker 配置
 ├── scripts/      # 开发脚本
 ├── 启动知帧.bat   # Windows 启动入口
 ├── .env.example  # 配置模板
 └── docker-compose.yml
 ```
-
-Alpha 材料入口见 [冲刺作业材料说明](docs/alpha-sprint/README.md)。其中的冲刺日期、每日进展与投入数据为回顾性重构，具体口径与验证边界以该目录说明为准。
 
 ## 团队
 

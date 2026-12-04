@@ -14,5 +14,5 @@ qdrant/data/
 minio/data/
 # 本地项目准备材料
 project-preparation/
-docs/alpha-sprint/.build/
+docs/alpha-sprint/
  
