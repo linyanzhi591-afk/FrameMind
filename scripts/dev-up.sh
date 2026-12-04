@@ -55,7 +55,7 @@ docker compose --env-file .env up --wait --wait-timeout 120
 
 curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
   --header "api-key: ${QDRANT_API_KEY}" \
-  http://127.0.0.1:6333/healthz >/dev/null
+  "${QDRANT_URL:-http://127.0.0.1:16333}/healthz" >/dev/null
 curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
   http://127.0.0.1:9000/minio/health/live >/dev/null
 

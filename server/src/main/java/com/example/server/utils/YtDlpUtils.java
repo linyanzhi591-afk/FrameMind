@@ -1,11 +1,14 @@
 package com.example.server.utils;
 
+import com.example.server.common.ErrorCode;
+import com.example.server.exception.BusinessException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.nio.file.Files;
@@ -42,8 +45,10 @@ public class YtDlpUtils {
 
     public File downloadVideo(String url) throws Exception {
         validatePublicHttpUrl(url);
-        Path outputPath = Path.of(System.getProperty("java.io.tmpdir"), UUID.randomUUID() + ".mp4");
-        Path logPath = Files.createTempFile("yt-dlp-", ".log");
+        // 子进程可能无法写入用户的系统临时目录，下载及分轨文件统一放在项目工作目录。
+        Path downloadDir = Files.createDirectories(Path.of("target", "url-downloads").toAbsolutePath());
+        Path outputPath = downloadDir.resolve(UUID.randomUUID() + ".mp4");
+        Path logPath = Files.createTempFile(downloadDir, "yt-dlp-", ".log");
         List<String> command = new ArrayList<>();
         command.add(ytDlpPath);
         command.add("--no-playlist");
@@ -84,17 +89,27 @@ public class YtDlpUtils {
 
         Process process = null;
         try {
-            process = new ProcessBuilder(command)
+            try {
+                process = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .redirectOutput(logPath.toFile())
                     .start();
+            } catch (IOException error) {
+                log.error("url_downloader_start_failed", error);
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
+                        "视频下载器无法启动，请检查服务端是否安装 yt-dlp 并正确配置 YTDLP_PATH");
+            }
             if (!process.waitFor(30, TimeUnit.MINUTES)) {
                 process.destroyForcibly();
-                throw new IllegalStateException("视频链接下载超时");
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "视频链接下载超时，请稍后重试");
             }
             if (process.exitValue() != 0 || !Files.isRegularFile(outputPath)) {
                 String logs = Files.readString(logPath);
-                throw new IllegalStateException("yt-dlp 下载失败: " + recentLogs(logs));
+                log.error("url_video_download_failed host={} detail={}", URI.create(url).getHost(), recentLogs(logs));
+                String message = logs.contains("Permission denied")
+                        ? "视频下载目录无法写入，请检查服务端目录权限"
+                        : "源视频下载失败，请确认链接可访问或稍后重试";
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, message);
             }
             log.info("url_video_downloaded host={} bytes={}", URI.create(url).getHost(), Files.size(outputPath));
             return outputPath.toFile();

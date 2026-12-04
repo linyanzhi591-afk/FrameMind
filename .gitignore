@@ -12,7 +12,7 @@ mysql/logs/
 redis/data/
 qdrant/data/
 minio/data/
-# 作业文档和项目准备材料，不上传到团队仓库
-docs/assignment-02/
+# 本地项目准备材料
 project-preparation/
+docs/alpha-sprint/.build/
  
