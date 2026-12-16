@@ -14,11 +14,13 @@ export function linkTimestampTokens(tokens) {
     else if (token.type === 'text' && !token.escaped) {
       const parts = []
       let cursor = 0
-      for (const match of token.text.matchAll(/\[(\d+:\d{2}(?::\d{2})?)\]/g)) {
-        const values = match[1].split(':').map(Number)
+      for (const match of token.text.matchAll(/\[(\d+:\d{2}(?::\d{2})?(?:\.\d{3})?)\]/g)) {
+        const [time, fraction = '000'] = match[1].split('.')
+        const values = time.split(':').map(Number)
         if (values.at(-1) >= 60 || (values.length === 3 && values[1] >= 60)) continue
-        const seconds = values.reduce((total, value) => total * 60 + value, 0)
-        if (!Number.isSafeInteger(seconds)) continue
+        const whole = values.reduce((total, value) => total * 60 + value, 0)
+        if (!Number.isSafeInteger(whole)) continue
+        const seconds = whole + Number(fraction) / 1000
         if (match.index > cursor) parts.push({ ...token, text: token.text.slice(cursor, match.index) })
         parts.push({ type: 'link', raw: match[0], href: `#video-t=${seconds}`, title: null,
           text: match[1], tokens: [{ type: 'text', raw: match[1], text: match[1] }] })

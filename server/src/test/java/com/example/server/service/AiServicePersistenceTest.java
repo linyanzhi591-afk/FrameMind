@@ -20,6 +20,44 @@ import static org.mockito.Mockito.*;
 
 class AiServicePersistenceTest {
     @Test
+    void oldOcrOnlyContextMustRecoverAudioBeforeAnalysisAndPreserveTheDraftOnFailure() throws Exception {
+        var mapper = mock(MediaFileMapper.class);
+        var media = new MediaFile();
+        media.setId(9L);
+        media.setFilePath("video");
+        when(mapper.selectById(9L)).thenReturn(media);
+        var checkpoints = mock(AgentCheckpointService.class);
+        var old = new VideoContext("video", "", List.of(
+                new VideoContext.VideoSegment(0, 60000, "", List.of("画面文字"), List.of("frame"))));
+        when(checkpoints.loadContext(9L)).thenReturn(old);
+        var contexts = mock(VideoContextService.class);
+        var stopped = new AnalysisStoppedException("语音识别失败（HTTP 403）", null);
+        when(contexts.recoverAudio(eq("video"), any())).thenThrow(stopped)
+                .thenReturn(List.of(new TranscriptSegment(400, 1000, "语音原文")));
+        var loop = mock(AgentLoopService.class);
+        var redisson = mock(RedissonClient.class);
+        var lock = mock(org.redisson.api.RLock.class);
+        when(redisson.getLock(anyString())).thenReturn(lock);
+        when(lock.tryLock(anyLong(), any())).thenReturn(true);
+        var redis = mock(StringRedisTemplate.class, RETURNS_DEEP_STUBS);
+        var service = new AiService(mapper, contexts, mock(LongVideoContextService.class), loop, checkpoints,
+                mock(AgentTelemetry.class), mock(MediaService.class), mock(TaskEventService.class), redisson,
+                redis, mock(ModeRegistry.class), mock(DeepSeekUtils.class), new ObjectMapper());
+        var error = assertThrows(IllegalStateException.class, () -> service.asyncAnalyze(9L, "总结"));
+        assertSame(stopped, AnalysisStoppedException.find(error));
+        verifyNoInteractions(loop);
+        verify(checkpoints, never()).saveContext(anyLong(), any());
+        verify(checkpoints, never()).saveExecutionState(anyLong(), any(), any());
+
+        var state = new AgentState("总结", null,
+                new AnalysisResult("标题", List.of("摘要"), List.of(), List.of(), List.of()), null, 1);
+        when(loop.run(eq(9L), any(), any())).thenReturn(state);
+        service.asyncAnalyze(9L, "总结");
+        verify(checkpoints).saveContext(eq(9L), argThat(c -> c.transcriptText().equals("语音原文")
+                && c.segments().getFirst().evidenceFrames().equals(List.of("frame"))));
+    }
+
+    @Test
     void replayingOwnResultPreservesTheOriginalEvidenceFrameReferences() {
         MediaFileMapper mapper = mock(MediaFileMapper.class);
         MediaFile media = new MediaFile(); media.setId(7L); media.setFilePath("source");

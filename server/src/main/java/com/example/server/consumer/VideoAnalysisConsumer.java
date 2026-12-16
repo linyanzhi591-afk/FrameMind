@@ -6,6 +6,7 @@ import com.example.server.dto.AgentState;
 import com.example.server.dto.TaskStatus;
 import com.example.server.dto.TaskStage;
 import com.example.server.service.AiService;
+import com.example.server.service.AnalysisStoppedException;
 import com.example.server.service.AgentCheckpointService;
 import com.example.server.service.AgentLoopService;
 import com.example.server.service.FailedAnalysisTaskService;
@@ -187,7 +188,8 @@ public class VideoAnalysisConsumer implements RocketMQListener<AnalysisTaskMsg> 
         } catch (Exception e) {
             // 参数非法、资源不存在、越权这类失败重投多少次都一样，直接收敛到失败台账，
             // 不再浪费两轮完整的 ASR + LLM 流水线。
-            boolean permanent = isPermanentFailure(e);
+            AnalysisStoppedException stopped = AnalysisStoppedException.find(e);
+            boolean permanent = stopped != null || isPermanentFailure(e);
             if (!permanent && acquired && attempt > 0 && attempt < MAX_DELIVERY_ATTEMPTS) {
                 // 重试期间 active 不能掉，不然前端会以为任务结束，又塞进来一份相同工作。
                 retrying = true;
@@ -211,7 +213,8 @@ public class VideoAnalysisConsumer implements RocketMQListener<AnalysisTaskMsg> 
                     rocketMQTemplate.convertAndSend(deadLetterTopic, msg);
                     saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.DEAD_LETTERED);
                     taskEventService.publishAnalysis(mediaId, msg.getUserGoal(), mode,
-                            TaskStatus.of(TaskStatus.State.FAILED, "分析失败，已进入人工处理队列"),
+                            TaskStatus.of(TaskStatus.State.FAILED, stopped != null
+                                    ? stopped.getMessage() : "分析失败，已进入人工处理队列"),
                             TaskStage.DEAD_LETTERED);
                     log.error("video_analysis_dead_lettered mediaId={} attempts={} permanent={}",
                             mediaId, attempt, permanent, e);

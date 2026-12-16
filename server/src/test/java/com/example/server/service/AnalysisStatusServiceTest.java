@@ -10,6 +10,17 @@ import static org.mockito.Mockito.*;
 
 class AnalysisStatusServiceTest {
     @Test
+    void stoppedAnalysisKeepsTheReasonAfterReconnecting() {
+        var checkpoints = mock(AgentCheckpointService.class);
+        var status = new AnalysisStatusService(checkpoints, mock(AnalysisDispatchService.class));
+        when(checkpoints.loadStage(9L, "总结", AnalysisMode.GENERAL)).thenReturn(TaskStage.DEAD_LETTERED);
+        when(checkpoints.stopReason(9L, "总结", AnalysisMode.GENERAL)).thenReturn("语音识别失败（HTTP 403）");
+        var current = status.current(9L, "总结");
+        assertEquals(TaskStatus.State.FAILED, current.state());
+        assertEquals("语音识别失败（HTTP 403）", current.message());
+    }
+
+    @Test
     void queuedRevisionDoesNotReturnOldCompletionButFailedDispatchKeepsOldResultReadable() {
         AgentCheckpointService checkpoints = mock(AgentCheckpointService.class);
         AnalysisDispatchService dispatch = mock(AnalysisDispatchService.class);

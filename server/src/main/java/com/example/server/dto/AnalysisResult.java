@@ -68,8 +68,10 @@ public record AnalysisResult(
         return result.toString();
     }
 
-    private static String formatTime(long timestampMs) {
+    public static String formatTime(long timestampMs) {
         long seconds = timestampMs / 1000;
-        return String.format("%02d:%02d", seconds / 60, seconds % 60);
+        String time = String.format(java.util.Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
+        return timestampMs % 1000 == 0 ? time
+                : time + String.format(java.util.Locale.ROOT, ".%03d", timestampMs % 1000);
     }
 }

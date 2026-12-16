@@ -49,8 +49,23 @@ public class AgentCheckpointService {
     }
 
     public VideoContext loadContext(Long mediaId) {
+        StoredContext stored = storedContext(mediaId);
+        return stored == null ? null : new VideoContext(stored.source(), "", stored.segments());
+    }
+
+    // 旧版转写失败和真正的静音都保存为空文本，新写入的检查点明确区分两者。
+    private record StoredContext(String source, String userGoal, List<VideoContext.VideoSegment> segments,
+                                 boolean asrVerified) {}
+
+    private StoredContext storedContext(Long mediaId) {
         return checkpointRepository.read(mediaId, mediaCheckpoint("context"), checkpointKey(mediaId),
-                "context", VideoContext.class);
+                "context", StoredContext.class);
+    }
+
+    boolean verifiedSilence(Long mediaId) {
+        StoredContext stored = storedContext(mediaId);
+        return stored != null && stored.asrVerified() && stored.segments().stream()
+                .allMatch(segment -> segment.transcript().isBlank());
     }
 
     public AgentState loadResult(Long mediaId, String goal) {
@@ -96,7 +111,18 @@ public class AgentCheckpointService {
     public void saveStage(Long mediaId, String goal, AnalysisMode mode, TaskStage stage) {
         String key = goalKey(mediaId, goal, mode);
         checkpointRepository.writeStage(mediaId, goalCheckpoint(goal, mode, "stage"), key, stage);
+        if (stage == TaskStage.CONSUMING) redisTemplate.opsForHash().delete(key, "stopReason");
         rememberGoalKey(mediaId, key);
+    }
+
+    String stopReason(Long mediaId, String goal, AnalysisMode mode) {
+        try {
+            Object reason = redisTemplate.opsForHash().get(goalKey(mediaId, goal, mode), "stopReason");
+            return reason == null ? null : reason.toString();
+        } catch (RuntimeException e) {
+            log.warn("analysis_stop_reason_unavailable mediaId={}", mediaId, e);
+            return null;
+        }
     }
 
     public List<VideoChunk> loadChunks(Long mediaId) {
@@ -109,7 +135,7 @@ public class AgentCheckpointService {
     }
 
     public void saveContext(Long mediaId, VideoContext context) {
-        VideoContext reusableContext = new VideoContext(context.source(), "", context.segments());
+        StoredContext reusableContext = new StoredContext(context.source(), "", context.segments(), true);
         checkpointRepository.write(mediaId, mediaCheckpoint("context"), mediaCheckpoint("stage"),
                 checkpointKey(mediaId), "context", TaskStage.CONTEXT_COMPLETED, reusableContext);
     }
@@ -266,6 +292,8 @@ public class AgentCheckpointService {
                 mediaId, goalCheckpoint(goal, mode, "stage"), key, TaskStage.FAILED);
         redisTemplate.opsForHash().put(key, "failedStage", failedStage.name());
         redisTemplate.opsForHash().put(key, "errorType", error.getClass().getSimpleName());
+        AnalysisStoppedException stopped = AnalysisStoppedException.find(error);
+        if (stopped != null) redisTemplate.opsForHash().put(key, "stopReason", stopped.getMessage());
         redisTemplate.expire(key, Duration.ofDays(7));
         rememberGoalKey(mediaId, key);
     }

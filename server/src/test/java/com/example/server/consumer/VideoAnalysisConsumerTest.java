@@ -41,6 +41,20 @@ class VideoAnalysisConsumerTest {
     }
 
     @Test
+    void stoppedAnalysisReportsReasonAndNeverRequeuesTheWholeJob() {
+        when(media.exists(7L)).thenReturn(true);
+        var stopped = new AnalysisStoppedException("语音识别失败（HTTP 403）", null);
+        doThrow(new IllegalStateException("包装异常", stopped)).when(ai).asyncAnalyze(7L, "goal", AnalysisMode.GENERAL);
+        assertDoesNotThrow(() -> consumer.onMessage(new AnalysisTaskMsg(
+                7L, AnalysisTaskMsg.START_ANALYSIS, "hash", "goal")));
+        verify(events).publishAnalysis(eq(7L), eq("goal"), eq(AnalysisMode.GENERAL),
+                argThat(status -> status.state() == TaskStatus.State.FAILED
+                        && stopped.getMessage().equals(status.message())), eq(TaskStage.DEAD_LETTERED));
+        verify(checkpoints, never()).saveStage(anyLong(), anyString(), any(), eq(TaskStage.RETRYING));
+        verify(redis).delete(anyCollection());
+    }
+
+    @Test
     void distinctMediaWaitsForSharedContentThenReceivesItsOwnResult() throws Exception {
         String hash = "a".repeat(32);
         String digest = AnalysisTaskKeys.goalDigest("goal");

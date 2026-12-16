@@ -1,6 +1,7 @@
 package com.example.server.service;
 
 import com.example.server.dto.VideoChunk;
+import com.example.server.dto.TranscriptSegment;
 import com.example.server.dto.VideoContext;
 import com.example.server.dto.VideoEvidenceHit;
 import com.example.server.dto.VideoRetrievalIntent;
@@ -73,7 +74,7 @@ public class VideoEvidenceRetrievalService {
         }
         return rankedChunks.stream()
                 .flatMap(chunk -> chunk.chunk().rawSegments().stream()
-                        .map(segment -> scoreSegment(intent, chunk.score(), segment)))
+                        .map(segment -> scoreSegment(goal, intent, chunk.score(), segment)))
                 .sorted(Comparator.comparingDouble(ScoredSegment::score).reversed()
                         .thenComparingLong(result -> result.segment().startMs()))
                 .toList();
@@ -114,17 +115,28 @@ public class VideoEvidenceRetrievalService {
         return scores;
     }
 
-    private ScoredSegment scoreSegment(VideoRetrievalIntent intent,
+    private ScoredSegment scoreSegment(String query, VideoRetrievalIntent intent,
                                        double chunkScore,
                                        VideoContext.VideoSegment segment) {
         double transcriptScore = termScore(intent.keywords(), segment.transcript());
         double visualScore = termScore(
                 intent.visualKeywords(), String.join(" ", normalizedOcrTexts(segment)));
+        TranscriptSegment match = null;
+        double best = visualScore;
+        String phrase = normalize(query);
+        for (var sentence : segment.sentences()) {
+            double score = termScore(intent.keywords(), sentence.text());
+            if (!phrase.isBlank() && normalize(sentence.text()).contains(phrase)) score += 2;
+            if (score > 0 && (score > best || (score == best && match == null))) {
+                match = sentence;
+                best = score;
+            }
+        }
         return new ScoredSegment(
                 segment,
                 chunkScore * 0.55 + transcriptScore * 0.25 + visualScore * 0.20,
                 transcriptScore,
-                visualScore);
+                visualScore, match);
     }
 
     private VideoEvidenceHit toHit(ScoredSegment result) {
@@ -136,6 +148,11 @@ public class VideoEvidenceRetrievalService {
                 ? "ASR+OCR"
                 : hasOcr ? "OCR" : hasTranscript ? "ASR" : "时间片段";
         String ocrText = String.join(" ", ocrTexts);
+        TranscriptSegment match = result.match();
+        if (match != null) {
+            return new VideoEvidenceHit(match.startMs(), match.endMs(), source,
+                    abbreviate(match.text()), match.text(), ocrTexts);
+        }
         String preferred = result.visualScore() > result.transcriptScore() ? ocrText : segment.transcript();
         if (preferred.isBlank()) preferred = hasOcr ? ocrText : segment.transcript();
         if (preferred.isBlank()) preferred = "该时间段暂无可展示文本";
@@ -249,7 +266,8 @@ public class VideoEvidenceRetrievalService {
             VideoContext.VideoSegment segment,
             double score,
             double transcriptScore,
-            double visualScore
+            double visualScore,
+            TranscriptSegment match
     ) {
     }
 }

@@ -5,6 +5,13 @@ import { linkTimestampTokens } from './videoTimestamps.js'
 
 const render = markdown => marked.parser(linkTimestampTokens(marked.lexer(markdown)))
 
+test('分析引用保留毫秒并兼容旧时间格式', () => {
+  const html = render('- [01:02.045] ASR 原话 [01:02] [00:60.001]')
+  assert.match(html, /href="#video-t=62\.045"/)
+  assert.match(html, /href="#video-t=62"/)
+  assert.equal((html.match(/#video-t=/g) || []).length, 2)
+})
+
 test('timestamps in prose, lists and tables link correctly, including long videos', () => {
   const html = render('**证据 [01:02]**\n\n- [123:45]\n\n| 时间 |\n| --- |\n| [2:03:04] |')
   assert.match(html, /href="#video-t=62"/)

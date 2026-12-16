@@ -113,7 +113,8 @@ public class LongVideoContextService {
     private List<VideoChunk> resolveChunks(Long mediaId,
                                            List<VideoContext.VideoSegment> segments) {
         List<VideoChunk> chunks = mediaId == null ? null : checkpointService.loadChunks(mediaId);
-        if (chunks != null && !chunks.isEmpty()) {
+        if (chunks != null && !chunks.isEmpty()
+                && chunks.stream().flatMap(chunk -> chunk.rawSegments().stream()).toList().equals(segments)) {
             telemetry.incrementCurrent("chunkCheckpointHits", 1);
             return chunks;
         }

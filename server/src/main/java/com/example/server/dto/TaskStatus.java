@@ -1,6 +1,10 @@
 package com.example.server.dto;
 
-public record TaskStatus(State state, String result, String message) {
+public record TaskStatus(State state, String result, String message,
+                         java.util.List<TranscriptSegment> sentences, boolean canRetimestamp) {
+    public TaskStatus(State state, String result, String message) {
+        this(state, result, message, java.util.List.of(), false);
+    }
 
     public enum State {
         NOT_STARTED,

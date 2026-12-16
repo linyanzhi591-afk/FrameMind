@@ -1,6 +1,9 @@
 package com.example.server.service;
 
 import com.example.server.dto.TaskStatus;
+import com.example.server.dto.TranscriptSegment;
+import com.alibaba.fastjson2.JSON;
+import java.util.List;
 import com.example.server.dto.TaskStage;
 import com.example.server.entity.MediaFile;
 import com.example.server.mapper.MediaFileMapper;
@@ -53,18 +56,22 @@ public class TranscriptionTaskService {
             setState(mediaId, TaskStatus.State.PROCESSING, ACTIVE_TTL);
             taskEventService.publishTranscription(mediaId,
                     TaskStatus.of(TaskStatus.State.PROCESSING, "正在识别视频语音"), TaskStage.ASR);
-            String transcript = videoTranscriptionService.transcribe(
-                    mediaService.readableSource(mediaFile.getFilePath()));
+            String path = mediaService.readableSource(mediaFile.getFilePath());
+            List<TranscriptSegment> sentences = videoTranscriptionService.transcribe(path);
+            String transcript = sentences.stream().map(TranscriptSegment::text)
+                    .collect(java.util.stream.Collectors.joining("\n"));
+            if (transcript == null || transcript.isBlank()) throw new IllegalStateException("未识别出语音");
             MediaFile update = new MediaFile();
             update.setId(mediaId);
             update.setTranscriptText(transcript);
+            update.setTranscriptSegments(JSON.toJSONString(sentences));
             // Analysis can finish while ASR is running. Update only the transcript so an older
             // MediaFile snapshot cannot overwrite the newly saved AI result or other fields.
             if (mediaFileMapper.updateById(update) == 0) return;
             mediaService.invalidateUserList(mediaFile.getUserId());
             setState(mediaId, TaskStatus.State.COMPLETED, Duration.ofDays(7));
             taskEventService.publishTranscription(mediaId,
-                    TaskStatus.completed(transcript), TaskStage.COMPLETED);
+                    completed(update), TaskStage.COMPLETED);
             log.info("transcription_completed mediaId={}", mediaId);
         } catch (Exception e) {
             setState(mediaId, TaskStatus.State.FAILED, Duration.ofHours(1));
@@ -98,10 +105,10 @@ public class TranscriptionTaskService {
             // Runtime state is advisory when a durable transcript is already available.
             if (!hasTranscript) throw e;
             log.warn("transcription_state_read_failed_using_saved_text mediaId={}", mediaFile.getId(), e);
-            return TaskStatus.completed(mediaFile.getTranscriptText());
+            return completed(mediaFile);
         }
         if (hasTranscript) {
-            return TaskStatus.completed(mediaFile.getTranscriptText());
+            return completed(mediaFile);
         }
         if (stateValue == null) {
             boolean active = Boolean.TRUE.equals(redisTemplate.hasKey(activeKey(mediaFile.getId())));
@@ -117,9 +124,15 @@ public class TranscriptionTaskService {
         }
     }
 
+    private TaskStatus completed(MediaFile media) {
+        List<TranscriptSegment> sentences = TranscriptTiming.read(media);
+        return new TaskStatus(TaskStatus.State.COMPLETED, media.getTranscriptText(), "任务完成",
+                sentences, sentences.isEmpty());
+    }
+
     private TaskStatus statusFor(TaskStatus.State state, MediaFile mediaFile) {
         return switch (state) {
-            case COMPLETED -> TaskStatus.completed(mediaFile.getTranscriptText());
+            case COMPLETED -> completed(mediaFile);
             case FAILED -> TaskStatus.of(state, "文字提取失败，请稍后重试");
             case QUEUED, PROCESSING -> TaskStatus.of(TaskStatus.State.FAILED, "文字提取任务已中断，请重新提交");
             case NOT_STARTED -> TaskStatus.of(state, "尚未提交文字提取任务");

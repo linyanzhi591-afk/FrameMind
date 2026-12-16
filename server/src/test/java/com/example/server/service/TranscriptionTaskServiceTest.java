@@ -2,6 +2,8 @@ package com.example.server.service;
 
 import com.example.server.dto.TaskStage;
 import com.example.server.dto.TaskStatus;
+import com.example.server.dto.TranscriptSegment;
+import java.util.List;
 import com.example.server.entity.MediaFile;
 import com.example.server.mapper.MediaFileMapper;
 import org.junit.jupiter.api.Test;
@@ -24,7 +26,10 @@ class TranscriptionTaskServiceTest {
         TranscriptionTaskService service = new TranscriptionTaskService(mock(MediaFileMapper.class),
                 mock(VideoTranscriptionService.class), mock(MediaService.class), redis, mock(TaskEventService.class));
 
-        assertEquals(TaskStatus.completed("saved transcript"), service.status(media));
+        TaskStatus saved = service.status(media);
+        assertEquals(TaskStatus.State.COMPLETED, saved.state());
+        assertEquals("saved transcript", saved.result());
+        assertTrue(saved.canRetimestamp());
         media.setTranscriptText(null);
         assertThrows(IllegalStateException.class, () -> service.status(media));
     }
@@ -64,7 +69,8 @@ class TranscriptionTaskServiceTest {
         oldSnapshot.setFilePath("source");
         when(mapper.selectById(7L)).thenReturn(oldSnapshot);
         when(media.readableSource("source")).thenReturn("readable");
-        when(transcriber.transcribe("readable")).thenReturn("new transcript");
+        var lines = List.of(new TranscriptSegment(1234, 5678, "new transcript"));
+        when(transcriber.transcribe("readable")).thenReturn(lines);
         when(mapper.updateById(any(MediaFile.class))).thenReturn(1);
 
         new TranscriptionTaskService(mapper, transcriber, media, redis, events).transcribe(7L);
@@ -75,7 +81,9 @@ class TranscriptionTaskServiceTest {
         assertEquals("new transcript", update.getValue().getTranscriptText());
         assertNull(update.getValue().getAiSummary());
         assertNull(update.getValue().getFilename());
-        verify(events).publishTranscription(7L, TaskStatus.completed("new transcript"), TaskStage.COMPLETED);
+        assertEquals(lines, TranscriptTiming.read(update.getValue()));
+        verify(events).publishTranscription(7L, new TaskStatus(TaskStatus.State.COMPLETED,
+                "new transcript", "任务完成", lines, false), TaskStage.COMPLETED);
         verify(redis).delete("transcription:active:7");
     }
 

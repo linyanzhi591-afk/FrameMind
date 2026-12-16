@@ -194,9 +194,9 @@ public class AnalysisController {
             @RequestParam String goal,
             @RequestParam(required = false) String mode,
             @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
-        mediaService.requireOwnedMedia(id, userId);
+        MediaFile media = mediaService.requireOwnedMedia(id, userId);
         String normalizedGoal = normalizeText(goal, "分析目标");
-        return Result.ok(statusService.current(id, normalizedGoal, AnalysisMode.fromRequest(mode)));
+        return Result.ok(statusService.current(id, normalizedGoal, AnalysisMode.fromRequest(mode), media));
     }
 
     @GetMapping(value = "/analysis-events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -205,7 +205,7 @@ public class AnalysisController {
             @RequestParam String goal,
             @RequestParam(required = false) String mode,
             @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
-        mediaService.requireOwnedMedia(id, userId);
+        MediaFile media = mediaService.requireOwnedMedia(id, userId);
         String normalizedGoal = normalizeText(goal, "分析目标");
         AnalysisMode analysisMode = AnalysisMode.fromRequest(mode);
         return taskEventService.subscribe(
@@ -213,7 +213,7 @@ public class AnalysisController {
                 TaskEventService.ANALYSIS,
                 normalizedGoal,
                 analysisMode,
-                () -> TaskEvent.of(statusService.current(id, normalizedGoal, analysisMode),
+                () -> TaskEvent.of(statusService.current(id, normalizedGoal, analysisMode, media),
                         statusService.stage(id, normalizedGoal, analysisMode)));
     }
 

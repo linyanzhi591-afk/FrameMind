@@ -98,6 +98,10 @@ public class AgentLoopService {
         long runStartedNanos = System.nanoTime();
         AgentState savedState = mediaId == null ? null
                 : checkpointService.loadCriticState(mediaId, context.userGoal(), modeOf(profile));
+        // 降低轮次上限后，旧的超限草稿不能直接被当成这次分析的最终结果。
+        boolean restart = savedState != null && savedState.round() > maxRounds
+                && (savedState.critique() == null || !savedState.critique().passed());
+        if (restart) savedState = null;
         boolean terminalCheckpoint = savedState != null && savedState.result() != null
                 && savedState.critique() != null
                 && (savedState.round() >= maxRounds || savedState.critique().passed());
@@ -115,7 +119,7 @@ public class AgentLoopService {
         }
 
         VideoContext relevantContext = longVideoContextService.selectRelevant(mediaId, context);
-        AgentState.AgentPlan plan = resolvePlan(mediaId, relevantContext, savedState, profile);
+        AgentState.AgentPlan plan = resolvePlan(mediaId, relevantContext, savedState, profile, restart);
         checkBudget(runStartedNanos, "Planner");
         if (mediaId != null) {
             taskEventService.publishAnalysis(mediaId, relevantContext.userGoal(), modeOf(profile),
@@ -143,11 +147,18 @@ public class AgentLoopService {
             }
         }
 
-        for (int round = state.round() + 1; round <= maxRounds; round++) {
+        for (int round = state.round() + 1; round <= maxRounds
+                && (state.critique() == null || !state.critique().passed()); round++) {
             checkBudget(runStartedNanos, "Agent Round " + round);
+            AgentState previous = state;
             state = executeRound(
                     mediaId, relevantContext, plan, state.critique(), round, runStartedNanos, profile);
             if (state.critique().passed()) break;
+            if (previous.critique() != null && (java.util.Objects.equals(state.result(), previous.result())
+                    || state.critique().equals(previous.critique()))) {
+                telemetry.incrementCurrent("criticNoProgressStops", 1);
+                break;
+            }
             if (round < maxRounds) {
                 relevantContext = contextForRetry(
                         mediaId, context, relevantContext, state.critique(), profile);
@@ -162,8 +173,9 @@ public class AgentLoopService {
     private AgentState.AgentPlan resolvePlan(Long mediaId,
                                              VideoContext context,
                                              AgentState savedState,
-                                             ModeProfile profile) {
-        AgentState.AgentPlan plan = mediaId == null
+                                             ModeProfile profile,
+                                             boolean restart) {
+        AgentState.AgentPlan plan = mediaId == null || restart
                 ? null
                 : checkpointService.loadPlan(mediaId, context.userGoal(), modeOf(profile));
         if (plan == null && savedState != null) plan = savedState.plan();
@@ -193,7 +205,8 @@ public class AgentLoopService {
                                     ModeProfile profile) {
         publishStage(mediaId, context.userGoal(), modeOf(profile),
                 "Executor 正在按计划生成结构化产物", TaskStage.EXECUTOR_STARTED);
-        AnalysisResult result = deepSeekUtils.execute(context, plan, previousCritique, executeInstruction(profile));
+        AnalysisResult result = TranscriptTiming.align(context,
+                deepSeekUtils.execute(context, plan, previousCritique, executeInstruction(profile)));
         AgentState draft = new AgentState(context.userGoal(), plan, result, null, round);
         if (mediaId != null) {
             checkpointService.saveExecutionState(mediaId, draft, modeOf(profile));
@@ -230,11 +243,8 @@ public class AgentLoopService {
             } else if (round >= maxRounds) {
                 message = "Critic 达到最大校验轮次，正在保留警告并生成结果";
                 stage = TaskStage.ANALYSIS_COMPLETED_WITH_WARNINGS;
-            } else if (requiresEvidenceRefresh(critique)) {
-                message = "Critic 发现证据缺口，正在定向补充证据";
-                stage = TaskStage.CRITIC_RETRY_REQUIRED;
             } else {
-                message = "Critic 发现目标覆盖或结构问题，正在按反馈重写";
+                message = "Critic 发现问题，正在检查能否补充证据或修订";
                 stage = TaskStage.CRITIC_RETRY_REQUIRED;
             }
             publishStage(mediaId, context.userGoal(), modeOf(profile), message, stage);
@@ -266,7 +276,7 @@ public class AgentLoopService {
 
     private void validateResult(AnalysisResult result, ModeProfile profile) {
         if (!isResultValid(result, profile)) {
-            throw new IllegalStateException("Executor 未生成完整结构化结果");
+            throw new AnalysisStoppedException("分析结果仍缺少必要内容，已停止自动重试", null);
         }
     }
 
@@ -377,15 +387,17 @@ public class AgentLoopService {
                                          VideoContext selectedContext,
                                          AgentState.CriticResult critique,
                                          ModeProfile profile) {
-        if (!requiresEvidenceRefresh(critique)) {
+        if (!requiresEvidenceRefresh(critique) || selectedContext.segments().equals(fullContext.segments())) {
             telemetry.incrementCurrent("criticRewriteOnlyRetries", 1);
             return selectedContext;
         }
         telemetry.incrementCurrent("criticEvidenceRefreshes", 1);
         VideoContext refined = longVideoContextService.refineForCritique(
                 mediaId, fullContext, selectedContext, critique);
-        publishStage(mediaId, fullContext.userGoal(), modeOf(profile),
-                "已按 Critic 反馈补充定向证据", TaskStage.EVIDENCE_REFRESHED);
+        if (!refined.segments().equals(selectedContext.segments())) {
+            publishStage(mediaId, fullContext.userGoal(), modeOf(profile),
+                    "已按 Critic 反馈补充定向证据", TaskStage.EVIDENCE_REFRESHED);
+        }
         return refined;
     }
 
@@ -416,6 +428,8 @@ public class AgentLoopService {
             }
             return revisedPlan;
         } catch (RuntimeException e) {
+            AnalysisStoppedException stopped = AnalysisStoppedException.find(e);
+            if (stopped != null) throw stopped;
             telemetry.incrementCurrent("planRevisionFallbacks", 1);
             log.warn("agent_replan_failed mediaId={}, fallback to current plan", mediaId, e);
             return currentPlan;
@@ -450,7 +464,7 @@ public class AgentLoopService {
                 .toList();
     }
 
-    private void checkBudget(long startedNanos, String completedStage) {
+    void checkBudget(long startedNanos, String completedStage) {
         AgentExecutionBudget.check(completedStage);
         long elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000;
         AgentTelemetry.BudgetUsage usage = telemetry.currentUsage();

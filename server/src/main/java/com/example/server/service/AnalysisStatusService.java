@@ -1,6 +1,9 @@
 package com.example.server.service;
 
 import com.example.server.dto.AgentState;
+import com.example.server.dto.VideoContext;
+import com.example.server.entity.MediaFile;
+import java.util.List;
 import com.example.server.dto.AnalysisMode;
 import com.example.server.dto.TaskStage;
 import com.example.server.dto.TaskStatus;
@@ -23,6 +26,10 @@ public class AnalysisStatusService {
     }
 
     public TaskStatus current(Long mediaId, String goal, AnalysisMode mode) {
+        return current(mediaId, goal, mode, null);
+    }
+
+    public TaskStatus current(Long mediaId, String goal, AnalysisMode mode, MediaFile media) {
         // The last successful result is retained until the worker applies a revision.
         // It must not terminate the new revision's SSE stream while that revision is queued.
         if (checkpointService.isRevisionPending(mediaId, goal, mode)
@@ -31,6 +38,11 @@ public class AnalysisStatusService {
         }
         AgentState result = checkpointService.loadResult(mediaId, goal, mode);
         if (result != null && result.result() != null) {
+            if (media != null && media.getTranscriptSegments() != null && !result.result().evidence().isEmpty()) {
+                VideoContext timed = TranscriptTiming.refresh(new VideoContext("media-" + mediaId, goal, List.of()), media);
+                result = new AgentState(result.goal(), result.plan(), TranscriptTiming.align(timed, result.result()),
+                        result.critique(), result.round());
+            }
             return TaskStatus.completed(result);
         }
 
@@ -43,7 +55,8 @@ public class AnalysisStatusService {
             return TaskStatus.of(TaskStatus.State.FAILED, "Agent 已达到本次任务预算，请调整目标后重试");
         }
         if (stage == TaskStage.FAILED || stage == TaskStage.DEAD_LETTERED) {
-            return TaskStatus.of(TaskStatus.State.FAILED, "分析失败，请稍后重试");
+            String reason = checkpointService.stopReason(mediaId, goal, mode);
+            return TaskStatus.of(TaskStatus.State.FAILED, reason == null ? "分析失败，请稍后重试" : reason);
         }
         return TaskStatus.of(TaskStatus.State.NOT_STARTED, "尚未提交分析任务");
     }

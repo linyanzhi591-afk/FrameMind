@@ -2,6 +2,7 @@ package com.example.server.utils;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.example.server.service.AnalysisStoppedException;
 import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
@@ -18,9 +19,9 @@ import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
 @Component
-public class AliyunAsrUtils {
+public class SiliconFlowAsrClient {
 
-    private static final Logger log = LoggerFactory.getLogger(AliyunAsrUtils.class);
+    private static final Logger log = LoggerFactory.getLogger(SiliconFlowAsrClient.class);
     private static final int MAX_ATTEMPTS = 3;
 
     private final String apiKey;
@@ -33,7 +34,7 @@ public class AliyunAsrUtils {
             .retryOnConnectionFailure(true)
             .build();
 
-    public AliyunAsrUtils(@Value("${ai.deepseek.api-key}") String apiKey,
+    public SiliconFlowAsrClient(@Value("${ai.deepseek.api-key}") String apiKey,
                           @Value("${ai.asr.url}") String transcriptionUrl,
                           @Value("${ai.asr.model}") String model) {
         this.apiKey = apiKey;
@@ -43,31 +44,28 @@ public class AliyunAsrUtils {
 
     public String audioToText(String filePath) {
         File file = new File(filePath);
-        // 这里的音频是本流水线上一步用 ffmpeg 切出来的，缺失属于「意外状态」而非「调用方参数错误」，
-        // 重跑流水线可以重新生成，因此用 IllegalStateException 保持它可重试，
-        // 不要和下面表示「请求本身不合法、重试无意义」的 IllegalArgumentException 混用。
         if (!file.isFile()) throw new IllegalStateException("ASR audio file does not exist");
 
         Exception lastError = null;
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             try {
-                String text = execute(file);
-                if (text == null || text.isBlank()) throw new IllegalStateException("ASR 返回空文本");
-                return text.trim();
+                return execute(file).strip();
             } catch (IOException e) {
                 lastError = e;
                 log.warn("asr_attempt_failed attempt={} file={}", attempt + 1, file.getName(), e);
                 if (attempt < MAX_ATTEMPTS - 1) waitBeforeRetry(attempt);
             }
         }
-        throw new IllegalStateException("ASR 调用失败，已达到最大重试次数", lastError);
+        String reason = lastError instanceof RetryableAsrException
+                ? lastError.getMessage() : "连接失败或请求超时";
+        throw new AnalysisStoppedException("语音识别失败，" + reason + "，已达到重试上限", lastError);
     }
 
     private String execute(File file) throws IOException {
         RequestBody requestBody = new MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("file", file.getName(),
-                        RequestBody.create(file, MediaType.parse("application/octet-stream")))
+                        RequestBody.create(file, MediaType.parse("audio/wav")))
                 .addFormDataPart("model", model)
                 .build();
         Request request = new Request.Builder()
@@ -79,15 +77,28 @@ public class AliyunAsrUtils {
         try (Response response = client.newCall(request).execute()) {
             String body = response.body() == null ? "" : response.body().string();
             if (response.isSuccessful()) {
-                JSONObject json = JSON.parseObject(body);
-                return json.getString("text");
+                try {
+                    JSONObject json = JSON.parseObject(body);
+                    // 只有明确返回空字符串才表示这一片段没有识别出文字。
+                    if (json == null || json.get("error") != null || !(json.get("text") instanceof String text)) {
+                        throw new AnalysisStoppedException("语音识别失败，服务响应异常或缺少字符串类型的 text 字段", null);
+                    }
+                    return text;
+                } catch (com.alibaba.fastjson2.JSONException e) {
+                    throw new AnalysisStoppedException("语音识别失败，服务响应格式异常", e);
+                }
             }
             if (response.code() == 429 || response.code() >= 500) {
-                throw new RetryableAsrException("ASR transient HTTP " + response.code());
+                throw new RetryableAsrException(response.code() == 429
+                        ? "服务限流（HTTP 429）" : "服务异常（HTTP " + response.code() + "）");
             }
-            // 非 429/5xx 的失败源于请求本身（参数、鉴权、音频格式不支持），重投多少次都不会变好。
-            // 用 IllegalArgumentException 让上层能识别为「不可重试」，避免整条流水线空转重试。
-            throw new IllegalArgumentException("ASR request rejected with HTTP " + response.code());
+            String reason = switch (response.code()) {
+                case 401, 403 -> "请检查密钥和模型访问权限";
+                case 404 -> "请检查转写地址和模型名称";
+                case 400, 422 -> "请检查转写模型和音频格式";
+                default -> "服务拒绝了请求";
+            };
+            throw new AnalysisStoppedException("语音识别失败（HTTP " + response.code() + "），" + reason, null);
         }
     }
 

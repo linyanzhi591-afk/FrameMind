@@ -60,6 +60,7 @@ function createSidebarState() {
     playbackError: '',
     followUp: '',
     followUpLoading: false,
+    followUpError: '',
     evidenceQuery: '',
     evidenceLoading: false,
     evidenceResults: [],
@@ -108,6 +109,10 @@ export function useAnalysisWorkspace({
     historyRequestVersion += 1
     sidebar.value.visible = true
     sidebar.value.type = type
+    sidebar.value.sentences = []
+    sidebar.value.canRetimestamp = false
+    sidebar.value.playbackUrl = ''
+    sidebar.value.playbackError = ''
     sidebar.value.title = title
     sidebar.value.loading = true
     sidebar.value.content = ''
@@ -237,6 +242,7 @@ export function useAnalysisWorkspace({
       if (!isCurrentSession() || signal?.aborted) return
       if (status.state === 'COMPLETED') {
         await refreshMediaList()
+        if (type === 'text' && isCurrentTask() && !signal?.aborted) showTiming(id, status)
         await finish(status.result || (type === 'ai' ? '分析完成' : ''), false, signal)
       } else if (status.state === 'FAILED') {
         await finish(status.message || '任务执行失败', true, signal)
@@ -261,7 +267,13 @@ export function useAnalysisWorkspace({
     })
   }
 
-  const transcribe = async id => {
+  const showTiming = (id, status) => {
+    sidebar.value.sentences = status.sentences || []
+    sidebar.value.canRetimestamp = !!status.canRetimestamp
+    if (sidebar.value.sentences.length) loadPlayback(id)
+  }
+
+  const transcribe = async (id, retimestamp = false) => {
     const item = findMediaItem(id)
     if (demoMode) {
       openSidebar('text', 'ASR 转写结果')
@@ -287,8 +299,9 @@ export function useAnalysisWorkspace({
       if (!current.ok) throw new Error(await current.text())
       const currentStatus = await current.json()
       if (!isCurrentSession()) return
-      if (currentStatus.state === 'COMPLETED') {
+      if (currentStatus.state === 'COMPLETED' && (!retimestamp || !currentStatus.canRetimestamp)) {
         if (isCurrent() && isCurrentWorkspace(id, 'text')) {
+          showTiming(id, currentStatus)
           sidebar.value.content = currentStatus.result || ''
           sidebar.value.statusMessage = ''
           sidebar.value.loading = false
@@ -456,7 +469,7 @@ export function useAnalysisWorkspace({
     saveGoalDraft(mediaId, goal)
     Object.assign(sidebar.value, {
       plan: null, trace: null, evaluation: null, feedback: null,
-      followUp: '', followUpLoading: false, feedbackLoading: false,
+      followUp: '', followUpLoading: false, followUpError: '', feedbackLoading: false,
       editingPlan: false, planDraft: [], rerunLoading: false
     })
     if (demoMode) {
@@ -537,6 +550,7 @@ export function useAnalysisWorkspace({
     const isCurrent = captureWorkspace()
     const isCurrentSession = captureAuthSession()
     sidebar.value.followUpLoading = false
+    sidebar.value.followUpError = ''
     sidebar.value.feedbackLoading = false
     if (demoMode) {
       sidebar.value.plan = { ...DEMO_PLAN, tasks }
@@ -592,6 +606,7 @@ export function useAnalysisWorkspace({
     const isCurrent = captureWorkspace()
     const question = sidebar.value.followUp.trim()
     if (!question || sidebar.value.followUpLoading || sidebar.value.loading || sidebar.value.rerunLoading) return
+    sidebar.value.followUpError = ''
     if (demoMode) {
       sidebar.value.content += `\n\n## 追问\n${question}\n\n根据 08:42 的讲解，迭代写法使用显式栈保存待访问节点，时间复杂度仍为 O(n)，额外空间复杂度为 O(h)。`
       sidebar.value.followUp = ''
@@ -612,7 +627,8 @@ export function useAnalysisWorkspace({
       })
       const response = await apiRequest(`/analysis/follow-up?${params}`, { method: 'POST' })
       const answer = await response.text()
-      if (!response.ok) throw new Error(answer || '追问失败')
+      if (!response.ok) throw new Error(answer.trim() || '请求失败，请稍后重试')
+      if (!answer.trim()) throw new Error('未收到回答，请重试')
       if (isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode)) {
         sidebar.value.content += `\n\n## 追问\n${question}\n\n${answer}`
         sidebar.value.followUp = ''
@@ -621,7 +637,7 @@ export function useAnalysisWorkspace({
       }
     } catch (error) {
       if (isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode)) {
-        showMessage(`❌ ${error.message}`, true)
+        sidebar.value.followUpError = `追问失败：${error.message || '请稍后重试'}`
       }
     } finally {
       if (isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode)) sidebar.value.followUpLoading = false

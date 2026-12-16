@@ -68,6 +68,10 @@ public class VideoContextService {
     }
 
     public VideoContext build(String videoPath, String userGoal, String traceId) {
+        return build(videoPath, userGoal, traceId, List.of());
+    }
+
+    VideoContext build(String videoPath, String userGoal, String traceId, List<TranscriptSegment> saved) {
         String readableVideoPath = minioUtils.readableSource(videoPath);
         Path workDir = Path.of(System.getProperty("java.io.tmpdir"), "video-context-" + UUID.randomUUID());
         List<String> uploadedEvidenceFrames = new CopyOnWriteArrayList<>();
@@ -75,11 +79,11 @@ public class VideoContextService {
         boolean cleanupWorkDir = true;
         try {
             Files.createDirectories(workDir);
-            // 两条分支各跑各的，单路挂掉还能带着另一半信息继续往下走。
+            // 无语音是正常结果，转写异常则终止分析，避免缓存不完整的上下文。
             Future<BranchResult<TranscriptSegment>> transcriptFuture = submitBranch(
                     asrExecutor,
                     branchesFinished,
-                    () -> transcriptionService.transcribe(
+                    () -> !saved.isEmpty() ? saved : transcriptionService.transcribe(
                             readableVideoPath, workDir.resolve("audio"), traceId));
             Future<BranchResult<FramePart>> frameFuture = submitBranch(
                     ocrExecutor,
@@ -89,6 +93,10 @@ public class VideoContextService {
             try {
                 long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(60);
                 BranchResult<TranscriptSegment> transcriptResult = awaitBranch(transcriptFuture, deadline);
+                if (transcriptResult.failed()) {
+                    cleanupWorkDir = cancelBranches(branchesFinished, frameFuture);
+                    throw transcriptionFailure(traceId, transcriptResult.error());
+                }
                 BranchResult<FramePart> frameResult = awaitBranch(frameFuture, deadline);
                 return finishContext(
                         videoPath, userGoal, traceId, transcriptResult, frameResult, uploadedEvidenceFrames);
@@ -113,6 +121,24 @@ public class VideoContextService {
                 log.warn("video_context_workdir_retained path={} reason=branch_still_running", workDir);
             }
         }
+    }
+
+    List<TranscriptSegment> recoverAudio(String videoPath, String traceId) {
+        Path workDir = Path.of(System.getProperty("java.io.tmpdir"), "audio-recovery-" + UUID.randomUUID());
+        try {
+            return transcriptionService.transcribe(minioUtils.readableSource(videoPath), workDir, traceId);
+        } catch (Exception error) {
+            if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw transcriptionFailure(traceId, error);
+        } finally {
+            deleteDirectory(workDir);
+        }
+    }
+
+    private AnalysisStoppedException transcriptionFailure(String traceId, Exception error) {
+        telemetry.increment(traceId, "asrBranchFailures", 1);
+        if (error instanceof AnalysisStoppedException stopped) return stopped;
+        return new AnalysisStoppedException("语音识别失败，请检查音频处理和转写服务", error);
     }
 
     public void deleteEvidenceFrames(VideoContext context) {
@@ -142,16 +168,6 @@ public class VideoContextService {
                                        BranchResult<TranscriptSegment> transcriptResult,
                                        BranchResult<FramePart> frameResult,
                                        List<String> uploadedEvidenceFrames) {
-        if (transcriptResult.failed() && frameResult.failed()) {
-            IllegalStateException failure = new IllegalStateException(
-                    "ASR 和 OCR 分支均失败", transcriptResult.error());
-            failure.addSuppressed(frameResult.error());
-            throw failure;
-        }
-        if (transcriptResult.failed()) {
-            telemetry.increment(traceId, "asrBranchFailures", 1);
-            log.warn("video_context_asr_branch_failed", transcriptResult.error());
-        }
         if (frameResult.failed()) {
             telemetry.increment(traceId, "ocrBranchFailures", 1);
             log.warn("video_context_ocr_branch_failed", frameResult.error());
@@ -226,6 +242,7 @@ public class VideoContextService {
         Long previousHash = null;
         int failedFrames = 0;
         for (int i = 0; i < frameFiles.size(); i++) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             long imageHash = differenceHash(frameFiles.get(i).toFile());
             if (previousHash != null && Long.bitCount(previousHash ^ imageHash) <= 5) {
                 continue;
@@ -244,6 +261,7 @@ public class VideoContextService {
                 continue;
             }
             String frameUrl;
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             try {
                 frameUrl = minioUtils.uploadLocalFile(
                         frameFiles.get(i).toFile(),
@@ -268,7 +286,9 @@ public class VideoContextService {
         Map<Long, SegmentBuilder> windows = new TreeMap<>();
         for (TranscriptSegment transcript : transcripts) {
             long windowStart = windowStart(transcript.startMs());
-            windows.computeIfAbsent(windowStart, SegmentBuilder::new).transcripts.add(transcript.text());
+            SegmentBuilder window = windows.computeIfAbsent(windowStart, SegmentBuilder::new);
+            window.transcripts.add(transcript.text());
+            window.sentences.add(transcript);
         }
         for (FramePart frame : frames) {
             long windowStart = windowStart(frame.timestampMs());
@@ -380,6 +400,7 @@ public class VideoContextService {
 
     private static class SegmentBuilder {
         private final long startMs;
+        private final List<TranscriptSegment> sentences = new ArrayList<>();
         private final List<String> transcripts = new ArrayList<>();
         private final List<String> ocrTexts = new ArrayList<>();
         private final List<String> evidenceFrames = new ArrayList<>();
@@ -394,7 +415,7 @@ public class VideoContextService {
                     startMs + SEGMENT_MS,
                     String.join("\n", transcripts),
                     ocrTexts,
-                    evidenceFrames
+                    evidenceFrames, sentences
             );
         }
     }

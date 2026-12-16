@@ -22,6 +22,9 @@ public class MediaFile {
 
     private String aiSummary;
     private String transcriptText;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String transcriptSegments;
     private String coverUrl;
 
     private LocalDateTime uploadTime;

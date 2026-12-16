@@ -253,10 +253,10 @@
           </div>
           <button class="close-btn" @click="closeSidebar" aria-label="关闭分析面板">×</button>
         </div>
-        <div ref="sidebarBody" class="sidebar-body" :class="{ 'analysis-layout': sidebar.type === 'ai' }">
-          <aside v-if="sidebar.type === 'ai'" class="source-column">
+        <div ref="sidebarBody" class="sidebar-body" :class="{ 'analysis-layout': sidebar.type === 'ai' || sidebar.sentences?.length }">
+          <aside v-if="sidebar.type === 'ai' || sidebar.sentences?.length" class="source-column">
             <h2 class="column-heading">视频与证据</h2>
-            <div v-if="sidebar.type === 'ai'" class="video-evidence">
+            <div class="video-evidence">
               <video
                   v-if="sidebar.playbackUrl"
                   ref="videoPlayer"
@@ -271,9 +271,9 @@
                 <span>{{ sidebar.playbackError }}</span>
                 <button type="button" @click="retryPlayback">重新加载</button>
               </div>
-              <p v-if="sidebar.playbackUrl">点击分析结果中的时间戳，可跳转到对应画面</p>
+              <p v-if="sidebar.playbackUrl">点击时间戳，可跳转到对应画面</p>
             </div>
-            <div v-if="sidebar.mode !== 'compose' && !sidebar.loading" class="evidence-search">
+            <div v-if="sidebar.type === 'ai' && sidebar.mode !== 'compose' && !sidebar.loading" class="evidence-search">
               <div class="evidence-search-form">
                 <input
                     v-model="sidebar.evidenceQuery"
@@ -301,7 +301,7 @@
                 </button>
               </div>
             </div>
-            <p class="source-hint">分析结果中的时间戳可直接定位原视频，方便核对每一条结论。</p>
+            <p v-if="sidebar.type === 'ai'" class="source-hint">分析结果中的时间戳可直接定位原视频，方便核对每一条结论。</p>
           </aside>
           <div class="analysis-content">
             <div v-if="sidebar.type === 'ai' && sidebar.mode === 'compose'" class="agent-composer">
@@ -406,6 +406,7 @@
                   </div>
                   </div>
                 </details>
+                <p v-if="sidebar.followUpError" class="inline-error" role="alert">{{ sidebar.followUpError }}</p>
                 <div class="follow-up-box">
                   <textarea
                       v-model="sidebar.followUp"
@@ -433,7 +434,16 @@
                     <button type="button" @click="downloadResult">导出文本</button>
                   </div>
                   <p class="text-meta">{{ transcriptMeta }}</p>
-                  <pre>{{ sidebar.content }}</pre>
+                  <button v-if="sidebar.canRetimestamp" type="button" @click="transcribe(sidebar.mediaId, true)">
+                    重新转写并补充时间戳
+                  </button>
+                  <div v-if="sidebar.sentences?.length" class="transcript-lines">
+                    <p v-for="(line, index) in sidebar.sentences" :key="index">
+                      <button type="button" @click="seekToEvidence(line.startMs)">{{ formatEvidenceTime(line.startMs) }}</button>
+                      {{ line.text }}
+                    </p>
+                  </div>
+                  <pre v-else>{{ sidebar.content }}</pre>
                 </template>
                 <p v-else-if="!sidebar.error" class="text-meta">这个视频还没有可展示的转写文本。</p>
               </div>
@@ -1019,7 +1029,9 @@ const formatEvidenceTime = timestampMs => {
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
   const time = `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
-  return hours ? `${String(hours).padStart(2, '0')}:${time}` : time
+  const clock = hours ? `${String(hours).padStart(2, '0')}:${time}` : time
+  const millis = timestampMs % 1000
+  return millis ? `${clock}.${String(millis).padStart(3, '0')}` : clock
 }
 
 /** Clipboard API 在非 HTTPS 环境不可用，这里保留一条降级路径，避免“复制失败”变成死路。 */

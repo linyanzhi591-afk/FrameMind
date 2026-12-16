@@ -150,7 +150,9 @@ h1, h2, h3, p { margin: 0; }
 .markdown-content ul, .markdown-content ol { padding-left: 22px; }
 .markdown-content li { margin-bottom: 6px; }
 .markdown-content a { color: var(--primary); }
-.markdown-content a[href^="#video-t="] { padding: 2px 6px; border-radius: 5px; background: #edf2ff; text-decoration: none; white-space: nowrap; }
+.transcript-lines p { line-height: 1.8; overflow-wrap: anywhere; }
+.transcript-lines button { color: #3559ac; font-variant-numeric: tabular-nums; cursor: pointer; }
+.transcript-lines button, .markdown-content a[href^="#video-t="] { padding: 2px 6px; border-radius: 5px; background: #edf2ff; text-decoration: none; white-space: nowrap; }
 .markdown-content pre, .text-content pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); border: 1px solid var(--border); border-radius: 8px; padding: 16px; color: #26364e; }
 .markdown-content table { display: block; overflow-x: auto; border-collapse: collapse; }
 .markdown-content td, .markdown-content th { padding: 8px 12px; border: 1px solid var(--border); }

@@ -21,9 +21,16 @@ public record VideoContext(
             long endMs,
             String transcript,
             List<String> ocrTexts,
-            List<String> evidenceFrames
+            List<String> evidenceFrames,
+            List<TranscriptSegment> sentences
     ) {
+        public VideoSegment(long startMs, long endMs, String transcript, List<String> ocrTexts,
+                            List<String> evidenceFrames) {
+            this(startMs, endMs, transcript, ocrTexts, evidenceFrames, List.of());
+        }
+
         public VideoSegment {
+            sentences = sentences == null ? List.of() : List.copyOf(sentences);
             if (startMs < 0 || endMs <= startMs) throw new IllegalArgumentException("invalid segment range");
             transcript = transcript == null ? "" : transcript.trim();
             ocrTexts = ocrTexts == null ? List.of() : List.copyOf(ocrTexts);

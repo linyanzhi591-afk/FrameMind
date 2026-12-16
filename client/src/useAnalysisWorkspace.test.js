@@ -31,6 +31,36 @@ function setup() {
   return { ...workspace, starts }
 }
 
+test('旧文本按需补转，事件和重新打开时均保留句级时间并加载视频', async () => {
+  const lines = [{ startMs: 42345, endMs: 45100, text: '二叉树' }]
+  let status = { state: 'COMPLETED', result: '旧文本', canRetimestamp: true }
+  let submissions = 0
+  let playback = 0
+  globalThis.fetch = async url => {
+    if (url.startsWith('/analysis/transcription-status')) return json(status)
+    if (url.startsWith('/analysis/transcribe?')) submissions++
+    if (url.startsWith('/media/playback')) {
+      playback++
+      return json('https://example.invalid/video')
+    }
+    return json(null)
+  }
+  const workspace = setup()
+  await workspace.transcribe(item.id)
+  assert.equal(workspace.sidebar.value.content, '旧文本')
+  assert.equal(workspace.sidebar.value.canRetimestamp, true)
+  assert.equal(submissions, 0)
+  await workspace.transcribe(item.id, true)
+  assert.equal(submissions, 1)
+  status = { state: 'COMPLETED', result: '二叉树', sentences: lines }
+  await workspace.starts[0][4](status)
+  assert.deepEqual(workspace.sidebar.value.sentences, lines)
+  await workspace.transcribe(item.id)
+  assert.deepEqual(workspace.sidebar.value.sentences, lines)
+  assert.equal(playback, 2)
+  assert.equal(submissions, 1)
+})
+
 test('late history cannot replace a new submission and old metadata is cleared', async () => {
   const history = deferred()
   globalThis.fetch = async url => {
@@ -117,6 +147,50 @@ test('switching panels while transcription is submitted keeps its background str
   assert.equal(workspace.starts.length, 1)
   assert.equal(workspace.starts[0][0], 7)
   assert.equal(workspace.starts[0][1], 'text')
+})
+
+test('追问超出预算时在面板内提示并保留问题，重试成功后只追加一次答案', async () => {
+  const retry = deferred()
+  let attempts = 0
+  globalThis.fetch = async url => {
+    if (url.startsWith('/analysis/analysis-status')) return json({ state: 'COMPLETED', result: '原报告' })
+    if (!url.startsWith('/analysis/follow-up')) return json(null)
+    attempts++
+    return attempts === 1
+      ? Response.json({ code: 422, message: '超过最大 Token 预算', data: null }, { status: 422 })
+      : retry.promise
+  }
+  const workspace = setup()
+  await workspace.openAgent(item)
+  const panel = workspace.sidebar.value
+  panel.followUp = '哪一段？'
+  await workspace.submitFollowUp()
+  assert.match(panel.followUpError, /超过最大 Token 预算/)
+  assert.equal(panel.followUpLoading, false)
+  assert.equal(panel.followUp, '哪一段？')
+  assert.equal(panel.content, '原报告')
+  const asking = workspace.submitFollowUp()
+  assert.equal(panel.followUpError, '')
+  assert.equal(panel.followUpLoading, true)
+  await workspace.submitFollowUp()
+  retry.resolve(json('见 01:23'))
+  await asking
+  assert.equal(attempts, 2)
+  assert.equal(panel.followUpLoading, false)
+  assert.equal(panel.followUp, '')
+  assert.equal(panel.content, '原报告\n\n## 追问\n哪一段？\n\n见 01:23')
+})
+
+test('追问空响应不清空问题或写入空答案', async () => {
+  globalThis.fetch = async url => url.startsWith('/analysis/analysis-status')
+    ? json({ state: 'COMPLETED', result: '原报告' }) : json('  ')
+  const workspace = setup()
+  await workspace.openAgent(item)
+  workspace.sidebar.value.followUp = '怎么做？'
+  await workspace.submitFollowUp()
+  assert.match(workspace.sidebar.value.followUpError, /未收到回答/)
+  assert.equal(workspace.sidebar.value.followUp, '怎么做？')
+  assert.equal(workspace.sidebar.value.content, '原报告')
 })
 
 test('a late follow-up from the previous plan cannot append to a revision of the same goal', async () => {
