@@ -22,6 +22,13 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+      - name: 准备后端测试所需的 FFmpeg
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
       - run: ./mvnw test
 
   frontend:
